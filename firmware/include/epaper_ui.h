@@ -8,6 +8,7 @@
 
 struct UiSnapshot {
     AppState state       = AppState::IDLE;
+    bool bleActive       = false;
     bool bleConnected    = false;
     bool ch9329Ok        = false;
     bool ch9329Usb       = false;

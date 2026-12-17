@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Auto Keyboard Writer — ESP32-S3 e-Paper + CH9329 BLE 컨트롤러</title>
+  <title>Auto Keyboard Writer — 전문 전송 &amp; 펌웨어 설치</title>
   <meta
     name="description"
-    content="Waveshare ESP32-S3-ePaper-1.54와 CH9329 USB HID 모듈로 웹 블루투스를 통해 전문을 전송하고 물리 버튼으로 키보드 자동 입력을 제어하는 컨트롤러"
+    content="Waveshare ESP32-S3-ePaper-1.54 + CH9329용 전문(.txt) 블루투스 전송 및 펌웨어 설치 페이지"
   />
   <link
     rel="icon"
@@ -32,117 +32,87 @@
         <div class="brand-mark" aria-hidden="true">KB</div>
         <div class="brand-text">
           <h1>Auto Keyboard Writer</h1>
-          <p>Waveshare ESP32-S3-ePaper-1.54 + CH9329 USB HID</p>
+          <p>Waveshare ESP32-S3-ePaper-1.54 + CH9329</p>
         </div>
       </div>
 
       <div class="ble-controls">
-        <a class="nav-link-btn" href="#firmwareSection">펌웨어 다운로드</a>
+        <a class="nav-link-btn" href="#firmwareSection">펌웨어 설치</a>
         <div id="connPill" class="conn-pill" data-connected="false" aria-live="polite">
           <span class="conn-dot"></span>
           <span id="connLabel">연결 안 됨</span>
         </div>
-        <button id="btnConnect" class="btn-primary" type="button">BLE 기기 연결</button>
+        <button id="btnConnect" class="btn-primary" type="button">BLE 연결</button>
         <button id="btnDisconnect" type="button" hidden>연결 해제</button>
       </div>
     </div>
   </header>
 
-  <section id="compatBanner" class="compat-banner" hidden>
+  <section id="compatBanner" class="banner-wrap" hidden>
     <div class="compat-box" role="alert">
       <strong>Web Bluetooth 미지원 브라우저:</strong>
       <span>
-        이 브라우저는 Web Bluetooth API를 지원하지 않습니다. Windows / macOS / Linux / Android의
-        <strong>Chrome 또는 Edge</strong>에서 접속해 주세요. (iOS는 Bluefy 브라우저 사용)
+        전문 블루투스 전송은 Windows / macOS / Linux / Android의 <strong>Chrome 또는 Edge</strong>에서 지원됩니다. (iOS는 Bluefy 사용)
       </span>
     </div>
   </section>
 
-  <main class="workspace">
-    <!-- Left Column: Full-Text Editor & Typing Options -->
-    <section aria-label="전문 입력 및 타이핑 설정">
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">전송할 전문 (UTF-8 한글 / 영문 / 코드)</h2>
-          <div class="panel-actions">
-            <label class="file-btn btn-sm" for="fileInput">.txt 불러오기</label>
-            <input id="fileInput" class="file-input-hidden" type="file" accept=".txt,.md,.json,.py,.js,.ts,.c,.cpp,.sh,.log,text/*" />
-            <button id="btnPaste" class="btn-sm" type="button">붙여넣기</button>
-            <button id="btnSample" class="btn-sm" type="button">예시 텍스트</button>
-            <button id="btnClearEditor" class="btn-sm" type="button">지우기</button>
-          </div>
-        </div>
+  <main class="container">
+    <!-- On-demand BLE Activation Tip -->
+    <div class="ble-tip-bar">
+      <span>
+        <strong>블루투스 켜는 법:</strong>
+        평소에는 배터리를 아끼기 위해 블루투스가 꺼져 있습니다. ESP32-S3 측면의
+        <strong>위쪽 버튼(BOOT)을 1.5초 길게 눌러</strong> 화면에 <code>BLE ON</code>이 표시된 뒤 <strong>[BLE 연결]</strong>을 누르세요.
+      </span>
+    </div>
 
-        <div class="title-row">
-          <label class="sr-only" for="presetTitleInput">전문 제목</label>
-          <input
-            id="presetTitleInput"
-            class="title-input"
-            type="text"
-            maxlength="32"
-            placeholder="전문 제목 (예: Server Init, 인사말, 명령어 — 비우면 자동 지정)"
-          />
+    <!-- Section 1: Text (.txt) Upload & Saved Presets -->
+    <section class="panel" aria-label="전문(.txt) 전송">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">1. 전문 (.txt) 넣기</h2>
+          <p class="panel-subtitle">ESP32-S3 내장 플래시에 최대 16개까지 영구 저장됩니다.</p>
         </div>
-
-        <div class="editor-wrap">
-          <textarea
-            id="payloadInput"
-            class="payload-textarea"
-            spellcheck="false"
-            placeholder="여기에 CH9329 키보드로 자동 입력할 전문을 입력하거나 .txt 파일을 끌어다 놓으세요.&#10;&#10;ESP32-S3 내장 플래시에 최대 16개까지 영구 저장됩니다.&#10;대기 중 [아래 버튼]으로 원하는 전문을 고르고, [위 버튼]을 눌러 주입을 시작하세요!"
-          ></textarea>
-        </div>
-
-        <div class="stats-strip" aria-live="polite">
-          <span>글자 수: <strong id="statChars">0</strong></span>
-          <span>용량: <strong id="statBytes">0 B</strong> / 64 KB</span>
-          <span>예상 타수: <strong id="statKeys">0</strong>타</span>
-          <span>예상 시간: <strong id="statEta">0.0초</strong></span>
-          <span id="statWarn" class="stats-warning" hidden></span>
-        </div>
-
-        <div class="send-row">
-          <button id="btnSendBle" class="btn-primary btn-lg" type="button" disabled>
-            새 슬롯으로 기기에 저장
-          </button>
-          <button id="btnOverwriteBle" class="btn-lg" type="button" disabled>
-            선택 슬롯 덮어쓰기
-          </button>
-        </div>
-
-        <div id="progressBlock" class="progress-block" hidden>
-          <div class="progress-meta">
-            <span id="progressTitle">전송 중...</span>
-            <span id="progressPct">0%</span>
-          </div>
-          <div class="progress-track">
-            <div id="progressFill" class="progress-fill"></div>
-          </div>
+        <div class="panel-actions">
+          <label class="file-btn btn-sm" for="fileInput">.txt 불러오기</label>
+          <input id="fileInput" class="file-input-hidden" type="file" accept=".txt,.md,.json,.py,.js,.ts,.c,.cpp,.sh,.log,text/*" />
+          <button id="btnPaste" class="btn-sm" type="button">붙여넣기</button>
+          <button id="btnSample" class="btn-sm" type="button">예시</button>
+          <button id="btnClearEditor" class="btn-sm" type="button">지우기</button>
         </div>
       </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">기기에 저장된 전문 목록 <span id="presetCountBadge" class="count-pill">0 / 16</span></h2>
-            <p class="panel-subtitle">ESP32-S3 내장 플래시(LittleFS)에 영구 저장되어 전원을 껐다 켜도 유지됩니다.</p>
-          </div>
-          <div class="panel-actions">
-            <button id="btnRefreshPresets" class="btn-sm" type="button" disabled>목록 새로고침</button>
-            <button id="btnClearDevice" class="btn-sm" type="button" disabled>전체 삭제</button>
-          </div>
-        </div>
-
-        <div id="presetList" class="preset-list" aria-live="polite">
-          <div class="preset-empty">BLE 연결 후 기기에 저장된 전문 목록이 여기에 표시됩니다.</div>
-        </div>
+      <div class="title-row">
+        <label class="sr-only" for="presetTitleInput">전문 제목</label>
+        <input
+          id="presetTitleInput"
+          class="title-input"
+          type="text"
+          maxlength="32"
+          placeholder="전문 제목 (예: Server Init, 인사말, 명령어 — 비우면 첫 줄로 자동 지정)"
+        />
       </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">키보드 주입 &amp; 한글 IME 설정</h2>
-        </div>
+      <div class="editor-wrap">
+        <textarea
+          id="payloadInput"
+          class="payload-textarea"
+          spellcheck="false"
+          placeholder="여기에 전문을 입력하거나 .txt 파일을 끌어다 놓으세요."
+        ></textarea>
+      </div>
 
+      <div class="stats-strip" aria-live="polite">
+        <span>글자 수: <strong id="statChars">0</strong></span>
+        <span>용량: <strong id="statBytes">0 B</strong> / 64 KB</span>
+        <span>예상 타수: <strong id="statKeys">0</strong>타</span>
+        <span>예상 시간: <strong id="statEta">0.0초</strong></span>
+        <span id="statWarn" class="stats-warning" hidden></span>
+      </div>
+
+      <details class="options-drawer">
+        <summary>타이핑 속도 · 한/영 전환 키 설정</summary>
         <div class="settings-grid">
           <div class="field">
             <label for="optDelay">
@@ -150,7 +120,6 @@
               <span id="valDelay" class="val">20 ms</span>
             </label>
             <input id="optDelay" type="range" min="5" max="150" step="5" value="20" />
-            <p class="field-hint">입력이 누락되면 간격을 30~50ms로 높여 주세요.</p>
           </div>
 
           <div class="field">
@@ -159,163 +128,85 @@
               <span id="valHold" class="val">10 ms</span>
             </label>
             <input id="optHold" type="range" min="5" max="80" step="5" value="10" />
-            <p class="field-hint">일반 PC는 10~15ms, 원격 데스크톱/VM은 20ms 권장.</p>
           </div>
 
           <div class="field">
-            <label for="optIme">한/영 전환 키 (대상 PC OS)</label>
+            <label for="optIme">한/영 전환 키 (대상 PC)</label>
             <select id="optIme">
-              <option value="1" selected>Right Alt (Windows 기본 101/104키)</option>
-              <option value="2">한/영 전용키 0x90 (Windows 103/106키)</option>
+              <option value="1" selected>Right Alt (Windows 기본)</option>
+              <option value="2">한/영 전용키 0x90 (106키)</option>
               <option value="3">Shift + Space</option>
               <option value="4">Ctrl + Space (macOS / Linux)</option>
-              <option value="5">Caps Lock (macOS 한/영)</option>
-              <option value="0">전환 안 함 (영문/ASCII 전용)</option>
+              <option value="5">Caps Lock (macOS)</option>
+              <option value="0">전환 안 함 (영문 전용)</option>
             </select>
           </div>
 
           <div class="field">
-            <label for="optStartKr">주입 시작 시 대상 PC 입력기 상태</label>
+            <label for="optStartKr">시작 시 대상 PC 입력기</label>
             <select id="optStartKr">
-              <option value="0" selected>영문 (ENG) 상태</option>
-              <option value="1">한글 (KOR) 상태</option>
+              <option value="0" selected>영문 (ENG)</option>
+              <option value="1">한글 (KOR)</option>
             </select>
           </div>
 
           <div class="field full">
             <label for="optEnterMode">줄바꿈 (\n) 키 동작</label>
             <select id="optEnterMode">
-              <option value="0" selected>Enter (일반 문서 / 터미널 / 코드 에디터)</option>
-              <option value="1">Shift + Enter (채팅창에서 전송 없이 줄바꿈)</option>
+              <option value="0" selected>Enter (일반 문서 / 코드 / 터미널)</option>
+              <option value="1">Shift + Enter (메신저 줄바꿈)</option>
             </select>
           </div>
         </div>
+      </details>
+
+      <div class="send-row">
+        <button id="btnSendBle" class="btn-primary btn-lg" type="button" disabled>
+          새 슬롯으로 기기에 저장
+        </button>
+        <button id="btnOverwriteBle" class="btn-lg" type="button" disabled>
+          선택 슬롯 덮어쓰기
+        </button>
+      </div>
+
+      <div id="progressBlock" class="progress-block" hidden>
+        <div class="progress-meta">
+          <span id="progressTitle">전송 중...</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <p id="transferNotice" class="transfer-notice" hidden role="status" aria-live="polite"></p>
+    </section>
+
+    <!-- Saved Presets List inside ESP32-S3 -->
+    <section class="panel" aria-label="기기에 저장된 전문 목록">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">기기에 저장된 전문 목록 <span id="presetCountBadge" class="count-pill">0 / 16</span></h2>
+          <p class="panel-subtitle">저장 후 기기에서 <strong>아래 버튼</strong>으로 전문을 고르고, <strong>위 버튼</strong>으로 주입하세요.</p>
+        </div>
+        <div class="panel-actions">
+          <button id="btnRefreshPresets" class="btn-sm" type="button" disabled>새로고침</button>
+          <button id="btnClearDevice" class="btn-sm" type="button" disabled>전체 삭제</button>
+        </div>
+      </div>
+
+      <div id="presetList" class="preset-list" aria-live="polite">
+        <div class="preset-empty">위쪽 버튼을 1.5초 길게 눌러 블루투스를 켠 뒤 [BLE 연결]을 누르면 저장된 목록이 표시됩니다.</div>
       </div>
     </section>
 
-    <!-- Right Column: Hardware E-Paper Mirror & Physical Button Controls -->
-    <aside aria-label="ESP32-S3 e-Paper 상태 및 제어">
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">e-Paper 기기 상태</h2>
-          <button id="btnSwapBtn" class="btn-sm" type="button" disabled title="위/아래 물리 버튼 매핑을 반전합니다">
-            위/아래 버튼 반전
-          </button>
-        </div>
-
-        <div class="device-stage">
-          <div class="hardware-chassis">
-            <div class="hardware-body">
-              <div class="hardware-label">
-                <span>ESP32-S3 1.54"</span>
-                <span>CH9329 HID</span>
-              </div>
-              <div class="epd-screen" aria-label="e-Paper 화면 미리보기">
-                <div class="epd-topbar">
-                  <span id="epdBle">BLE:ADV</span>
-                  <span id="epdHid">HID:--</span>
-                  <span id="epdBat">--%</span>
-                </div>
-                <div class="epd-body">
-                  <div id="epdBadge" class="epd-badge" data-invert="false">WAIT BLE</div>
-                  <div id="epdSlotStrip" class="epd-slot-strip" hidden>[1/1] Preset #1</div>
-                  <div class="epd-metrics">
-                    <div id="epdTextInfo">Size: 0 chars (0 B)</div>
-                    <div class="epd-bar-row">
-                      <div class="epd-bar">
-                        <div id="epdBarFill" class="epd-bar-fill"></div>
-                      </div>
-                      <span id="epdPct">0%</span>
-                    </div>
-                    <div id="epdPreview" class="epd-preview-line">BLE 연결 후 전문 저장</div>
-                  </div>
-                </div>
-                <div class="epd-footer">
-                  <div class="epd-footer-row">
-                    <span>▲ START</span>
-                    <span id="epdTopPin">TOP (BOOT)</span>
-                  </div>
-                  <div class="epd-footer-row">
-                    <span id="epdBtmAction">▼ STOP</span>
-                    <span id="epdBtmPin">BTM (PWR)</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="side-buttons" aria-label="측면 물리 버튼 시뮬레이션">
-              <button
-                id="hwCapTop"
-                class="hw-btn-cap top-cap"
-                type="button"
-                disabled
-                title="위 버튼 (선택 전문 주입 시작)"
-                aria-label="위 버튼 선택 전문 주입 시작"
-              ></button>
-              <button
-                id="hwCapBtm"
-                class="hw-btn-cap btm-cap"
-                type="button"
-                disabled
-                title="아래 버튼 (대기 중 다음 전문 / 주입 중 즉시 중지)"
-                aria-label="아래 버튼 다음 전문 선택 또는 주입 중지"
-              ></button>
-            </div>
-          </div>
-
-          <div class="button-guide">
-            <div class="guide-item start-item">
-              <div id="guideTopLabel" class="key-tag">▲ 위 버튼 (BOOT / GPIO0)</div>
-              <div class="key-action">선택 전문 주입 시작</div>
-            </div>
-            <div class="guide-item stop-item">
-              <div id="guideBtmLabel" class="key-tag">▼ 아래 버튼 (PWR / GPIO18)</div>
-              <div class="key-action">대기: 다음 전문 · 주입: 중지</div>
-            </div>
-          </div>
-
-          <div class="remote-actions">
-            <button id="btnRemoteStart" class="btn-ok" type="button" disabled>선택 전문 주입 시작</button>
-            <button id="btnRemoteStop" class="btn-danger" type="button" disabled>주입 즉시 중지</button>
-            <button id="btnRemoteNext" type="button" disabled>다음 전문 선택</button>
-            <button id="btnPingHid" type="button" disabled>CH9329 상태 확인</button>
-          </div>
-
-          <dl class="telemetry-list">
-            <div>
-              <dt>CH9329 UART</dt>
-              <dd id="telCh9329">-</dd>
-            </div>
-            <div>
-              <dt>대상 PC USB</dt>
-              <dd id="telUsb">-</dd>
-            </div>
-            <div>
-              <dt>배터리</dt>
-              <dd id="telBat">-</dd>
-            </div>
-          </dl>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">통신 로그</h2>
-          <button id="btnClearLog" class="btn-sm" type="button">로그 비우기</button>
-        </div>
-        <div id="logBox" class="log-box" role="log" aria-live="polite"></div>
-      </div>
-    </aside>
-  </main>
-
-  <!-- Firmware Web Flasher & Binary Download Section -->
-  <section id="firmwareSection" class="firmware-section" aria-label="ESP32-S3 펌웨어 설치 및 다운로드">
-    <div class="panel">
+    <!-- Section 2: Firmware Web Flasher & Binary Download -->
+    <section id="firmwareSection" class="panel" aria-label="ESP32-S3 펌웨어 설치 및 다운로드">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">펌웨어 설치 &amp; 다운로드 (Waveshare ESP32-S3-ePaper-1.54)</h2>
+          <h2 class="panel-title">2. 펌웨어 설치 &amp; 다운로드</h2>
           <p class="panel-subtitle">
-            GitHub Actions가 최신 소스로 자동 빌드한 바이너리입니다. Chrome/Edge에서 USB-C로 바로 설치하거나 <code>.bin</code> 파일을 직접 내려받을 수 있습니다.
+            Chrome/Edge에서 USB-C로 바로 설치하거나 <code>.bin</code> 파일을 직접 내려받을 수 있습니다.
           </p>
         </div>
         <span id="fwVersionBadge" class="fw-meta-badge">빌드 확인 중...</span>
@@ -390,23 +281,22 @@
           </div>
 
           <p id="fwUnavailableNotice" class="fw-notice" hidden>
-            아직 빌드된 펌웨어 바이너리가 이 경로에 없습니다. GitHub Actions(<code>pages.yml</code>)로 배포된 GitHub Pages 주소에서 최신 <code>.bin</code> 다운로드와 원클릭 설치가 자동으로 활성화됩니다.
+            아직 빌드된 펌웨어 바이너리가 이 경로에 없습니다. GitHub Pages 배포 완료 후 최신 <code>.bin</code> 다운로드와 원클릭 설치가 자동으로 활성화됩니다.
           </p>
 
           <div class="fw-guide">
             <strong>플래싱 팁:</strong>
-            ESP32-S3를 PC에 USB-C로 연결했을 때 시리얼 포트가 보이지 않으면,
-            <strong>BOOT 버튼을 누른 상태에서 USB-C 케이블을 다시 연결</strong>한 뒤 설치를 눌러주세요.
+            USB-C 연결 시 포트가 안 잡히면 <strong>BOOT 버튼을 누른 상태에서 USB-C를 다시 연결</strong>한 뒤 설치를 눌러주세요.
             직접 <code>esptool</code> 사용 시: <code id="esptoolCmd">esptool.py --chip esp32s3 write_flash 0x0 AutoKB-ePaper-V2-merged.bin</code>
           </div>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
+  </main>
 
   <footer class="page-footer">
     <span>Auto-Keyboard-Writer · Waveshare ESP32-S3-ePaper-1.54 + CH9329</span>
-    <span>배선도 및 펌웨어 빌드 가이드는 <a href="https://github.com/joshuayoo/Auto-keyboard-writer" target="_blank" rel="noopener noreferrer">GitHub 저장소 README</a>를 참고하세요.</span>
+    <span>배선도 및 상세 안내는 <a href="https://github.com/joshuayoo/Auto-keyboard-writer" target="_blank" rel="noopener noreferrer">GitHub README</a> 참고</span>
   </footer>
 
   <script type="module" src="./app.js"></script>

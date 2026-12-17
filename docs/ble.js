@@ -1,6 +1,6 @@
 /**
- * Web Bluetooth GATT Client for Waveshare ESP32-S3-ePaper-1.54 Auto-Keyboard-Writer.
- * Supports multi-preset LittleFS storage (up to 16 named full texts) + CRC32 chunk transfer.
+ * Web Bluetooth GATT Client for uploading & managing .txt presets on
+ * Waveshare ESP32-S3-ePaper-1.54 (on-demand BLE activated via TOP button hold).
  */
 import { computeCrc32 } from './hangul.js';
 
@@ -13,27 +13,20 @@ export const OP_CHUNK   = 0x02;
 export const OP_END     = 0x03;
 export const OP_CONTROL = 0x04;
 
-export const CTRL_START         = 0x01;
-export const CTRL_STOP          = 0x02;
 export const CTRL_CLEAR         = 0x03;
-export const CTRL_STATUS        = 0x04;
-export const CTRL_PING_CH9329   = 0x05;
-export const CTRL_TOGGLE_SWAP   = 0x06;
 export const CTRL_LIST_PRESETS  = 0x07;
 export const CTRL_SELECT_PRESET = 0x08;
 export const CTRL_DELETE_PRESET = 0x09;
-export const CTRL_NEXT_PRESET   = 0x0A;
 
 export const MAX_PAYLOAD_BYTES = 65536;
 export const MAX_PRESETS = 16;
 const CHUNK_DATA_BYTES = 128;
 
 export class AutoKeyboardBleClient {
-  constructor({ onStatus, onPresets, onConnectionChange, onLog }) {
-    this.onStatus = onStatus || (() => {});
+  constructor({ onPresets, onAck, onConnectionChange }) {
     this.onPresets = onPresets || (() => {});
+    this.onAck = onAck || (() => {});
     this.onConnectionChange = onConnectionChange || (() => {});
-    this.onLog = onLog || (() => {});
 
     this.device = null;
     this.server = null;
@@ -66,7 +59,6 @@ export class AutoKeyboardBleClient {
       throw new Error('이 브라우저는 Web Bluetooth를 지원하지 않습니다. Chrome 또는 Edge를 사용해 주세요.');
     }
 
-    this.onLog('블루투스 기기 검색 중...');
     const device = await navigator.bluetooth.requestDevice({
       filters: [
         { services: [BLE_SERVICE_UUID] },
@@ -79,7 +71,6 @@ export class AutoKeyboardBleClient {
     this.device.removeEventListener('gattserverdisconnected', this._handleDisconnect);
     this.device.addEventListener('gattserverdisconnected', this._handleDisconnect);
 
-    this.onLog(`${device.name || 'ESP32-S3'} GATT 연결 중...`);
     this.server = await device.gatt.connect();
     const service = await this.server.getPrimaryService(BLE_SERVICE_UUID);
 
@@ -91,10 +82,7 @@ export class AutoKeyboardBleClient {
     this.txChar.addEventListener('characteristicvaluechanged', this._handleNotify);
 
     this.onConnectionChange(true, this.deviceName);
-    this.onLog(`연결 완료 (${this.deviceName})`);
-
-    await this.sendControl(CTRL_STATUS);
-    await this.sendControl(CTRL_LIST_PRESETS);
+    await this.requestPresetList();
   }
 
   async disconnect() {
@@ -112,7 +100,6 @@ export class AutoKeyboardBleClient {
     this._pendingPresetList = [];
     this._receivingPresetList = false;
     this.onConnectionChange(false, '');
-    this.onLog('블루투스 연결이 해제되었습니다.');
   }
 
   _handleNotify(event) {
@@ -135,9 +122,11 @@ export class AutoKeyboardBleClient {
         this.onPresets(this._pendingPresetList.slice(), parsed.activeId || 0);
         return;
       }
-      this.onStatus(parsed);
+      if (parsed.t === 'ack') {
+        this.onAck(Boolean(parsed.ok), parsed.msg || '');
+      }
     } catch {
-      this.onLog(`수신 데이터 파싱 오류: ${raw}`);
+      // Ignore malformed notify
     }
   }
 
@@ -159,6 +148,10 @@ export class AutoKeyboardBleClient {
     await this._writePacket(pkt);
   }
 
+  async requestPresetList() {
+    await this.sendControl(CTRL_LIST_PRESETS);
+  }
+
   async selectPreset(id) {
     await this.sendControl(CTRL_SELECT_PRESET, id);
   }
@@ -167,15 +160,10 @@ export class AutoKeyboardBleClient {
     await this.sendControl(CTRL_DELETE_PRESET, id);
   }
 
-  async requestPresetList() {
-    await this.sendControl(CTRL_LIST_PRESETS);
+  async clearAllPresets() {
+    await this.sendControl(CTRL_CLEAR);
   }
 
-  /**
-   * Send full UTF-8 text payload in reliable 128-byte chunks with CRC32 verification.
-   * options.id: 0 = create new preset slot, >0 = overwrite existing slot ID.
-   * options.title: preset display title.
-   */
   async sendTextPayload(text, options, onProgress) {
     if (!this.isConnected) {
       throw new Error('먼저 ESP32-S3 기기를 연결해 주세요.');
@@ -189,7 +177,6 @@ export class AutoKeyboardBleClient {
       throw new Error(`텍스트 용량(${bytes.length}B)이 최대 한도(${MAX_PAYLOAD_BYTES}B)를 초과했습니다.`);
     }
 
-    // Truncate title safely to <= 40 UTF-8 bytes
     let title = String(options.title || '').trim();
     while (this.encoder.encode(title).length > 40) {
       title = title.slice(0, -1);
@@ -213,8 +200,6 @@ export class AutoKeyboardBleClient {
     beginPkt[0] = OP_BEGIN;
     beginPkt.set(metaBytes, 1);
 
-    const actionDesc = meta.id > 0 ? `슬롯 #${meta.id} 덮어쓰기` : '새 슬롯 저장';
-    this.onLog(`${actionDesc} 시작: "${title || '자동 제목'}" · ${bytes.length}B (CRC32: 0x${crc.toString(16).toUpperCase()})`);
     await this._writePacket(beginPkt);
 
     let offset = 0;
@@ -239,6 +224,5 @@ export class AutoKeyboardBleClient {
     }
 
     await this._writePacket(new Uint8Array([OP_END]));
-    this.onLog(`전송 완료 (${seq} 청크). ESP32 내장 플래시에 저장 중...`);
   }
 }

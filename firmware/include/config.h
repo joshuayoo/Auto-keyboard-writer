@@ -62,29 +62,25 @@ enum BleOpcode : uint8_t {
 };
 
 enum ControlCmd : uint8_t {
-    CTRL_START         = 0x01,
-    CTRL_STOP          = 0x02,
     CTRL_CLEAR         = 0x03,  // Clear all saved presets
-    CTRL_STATUS        = 0x04,
-    CTRL_PING_CH9329   = 0x05,
-    CTRL_TOGGLE_SWAP   = 0x06,
     CTRL_LIST_PRESETS  = 0x07,  // Stream saved preset metadata over BLE notify
     CTRL_SELECT_PRESET = 0x08,  // Payload: [CTRL_SELECT_PRESET, presetId]
     CTRL_DELETE_PRESET = 0x09,  // Payload: [CTRL_DELETE_PRESET, presetId]
-    CTRL_NEXT_PRESET   = 0x0A,  // Cycle to next saved preset
 };
 
 // =========================================================================
-// Injection & Persistent Preset Storage Limits
+// Injection, Buttons & Persistent Preset Storage Limits
 // =========================================================================
-#define MAX_PAYLOAD_BYTES     65536   // 64 KB max text per preset
-#define MAX_PRESETS           16      // Max saved presets in internal LittleFS
-#define MAX_TITLE_BYTES       40      // Max UTF-8 bytes for preset title
-#define DEFAULT_KEY_DELAY_MS  20      // Pause after key release
-#define DEFAULT_KEY_HOLD_MS   10      // Hold duration while key is pressed
-#define DEFAULT_IME_DELAY_MS  60      // Extra settle delay after Hangul/Eng toggle
+#define MAX_PAYLOAD_BYTES     65536    // 64 KB max text per preset
+#define MAX_PRESETS           16       // Max saved presets in internal LittleFS
+#define MAX_TITLE_BYTES       40       // Max UTF-8 bytes for preset title
+#define DEFAULT_KEY_DELAY_MS  20       // Pause after key release
+#define DEFAULT_KEY_HOLD_MS   10       // Hold duration while key is pressed
+#define DEFAULT_IME_DELAY_MS  60       // Extra settle delay after Hangul/Eng toggle
 #define BTN_DEBOUNCE_MS       45
-#define PWR_LONG_PRESS_MS     3500    // Hold PWR for 3.5s while idle to power off battery
+#define BLE_HOLD_MS           1500     // Hold TOP button for 1.5s to toggle BLE ON/OFF
+#define BLE_IDLE_TIMEOUT_MS   180000   // Auto turn BLE OFF after 3 min without connection
+#define PWR_LONG_PRESS_MS     3500     // Hold PWR for 3.5s while idle to power off battery
 
 // =========================================================================
 // Application States

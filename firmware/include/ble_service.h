@@ -10,16 +10,10 @@ struct BleEvents {
     bool payloadReady    = false;
     bool transferStarted = false;
     bool transferError   = false;
-    bool cmdStart        = false;
-    bool cmdStop         = false;
     bool cmdClear        = false;
-    bool cmdStatus       = false;
-    bool cmdPingCh9329   = false;
-    bool cmdToggleSwap   = false;
     bool cmdListPresets  = false;
     bool cmdSelectPreset = false;
     bool cmdDeletePreset = false;
-    bool cmdNextPreset   = false;
     uint8_t selectId     = 0;
     uint8_t deleteId     = 0;
     bool connChanged     = false;
@@ -34,8 +28,13 @@ struct CompletedTransfer {
 
 class BleServiceManager {
 public:
-    void begin(const char* deviceName);
+    // Start BLE stack & advertising on demand (e.g. TOP button long-press)
+    void start(const char* deviceName);
 
+    // Stop advertising, disconnect peer, and power down BLE controller
+    void stop();
+
+    bool isActive() const;
     bool isConnected() const;
 
     // Pop pending events accumulated from BLE callbacks (thread-safe)

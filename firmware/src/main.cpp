@@ -1,6 +1,5 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <Preferences.h>
 
 #include "ble_service.h"
 #include "ch9329.h"
@@ -16,18 +15,20 @@ Ch9329Driver g_hid(g_ch9329Serial, CH9329_ADDR);
 BleServiceManager g_ble;
 EpaperUi g_ui;
 PresetStore g_store;
-Preferences g_prefs;
+
+constexpr bool SWAP_BUTTONS = (DEFAULT_SWAP_BUTTONS != 0);
+constexpr int PIN_BTN_TOP   = SWAP_BUTTONS ? PIN_BTN_PWR  : PIN_BTN_BOOT;
+constexpr int PIN_BTN_BTM   = SWAP_BUTTONS ? PIN_BTN_BOOT : PIN_BTN_PWR;
 
 AppState g_state = AppState::IDLE;
-bool g_swapButtons = (DEFAULT_SWAP_BUTTONS != 0);
-volatile int g_stopPin = (DEFAULT_SWAP_BUTTONS != 0) ? PIN_BTN_BOOT : PIN_BTN_PWR;
 volatile bool g_stopRequested = false;
 
 Ch9329Info g_chInfo{};
 size_t g_typedChars = 0;
 std::string g_errorMsg;
+uint32_t g_bleLastActivityMs = 0;
 
-// Button debounce state
+// Button debounce & short/long press tracker
 struct ButtonTracker {
     int pin;
     bool lastRaw = true;
@@ -44,7 +45,7 @@ struct ButtonTracker {
         stableState = raw;
         lastChangeMs = millis();
         pressStartMs = millis();
-        longPressFired = !raw;  // If still held down, ignore until released
+        longPressFired = !raw;
     }
 
     // Returns: 0 = none, 1 = short press (on release), 2 = long press (held >= longMs)
@@ -76,19 +77,11 @@ struct ButtonTracker {
     }
 };
 
-ButtonTracker g_btnBoot(PIN_BTN_BOOT);
-ButtonTracker g_btnPwr(PIN_BTN_PWR);
+ButtonTracker g_btnTop(PIN_BTN_TOP);
+ButtonTracker g_btnBtm(PIN_BTN_BTM);
 
-void IRAM_ATTR onBootFalling() {
-    if (g_stopPin == PIN_BTN_BOOT) {
-        g_stopRequested = true;
-    }
-}
-
-void IRAM_ATTR onPwrFalling() {
-    if (g_stopPin == PIN_BTN_PWR) {
-        g_stopRequested = true;
-    }
+void IRAM_ATTR onBottomFalling() {
+    g_stopRequested = true;
 }
 
 int readBatteryMv() {
@@ -106,40 +99,13 @@ int batteryMvToPercent(int mv) {
     return ((mv - 3300) * 100) / (4180 - 3300);
 }
 
-const char* stateToString(AppState s) {
-    switch (s) {
-        case AppState::IDLE:      return "IDLE";
-        case AppState::RECEIVING: return "RECEIVING";
-        case AppState::READY:     return "READY";
-        case AppState::INJECTING: return "INJECTING";
-        case AppState::STOPPED:   return "STOPPED";
-        case AppState::DONE:      return "DONE";
-        case AppState::ERROR:     return "ERROR";
-        default:                  return "IDLE";
-    }
-}
-
-void sendBleStatus() {
-    const PresetMeta* active = g_store.activePreset();
+void sendBleAck(bool ok, const char* msg) {
+    if (!g_ble.isConnected()) return;
     JsonDocument doc;
-    doc["t"]           = "st";
-    doc["state"]       = stateToString(g_state);
-    doc["presetCount"] = g_store.count();
-    doc["activeId"]    = g_store.activeId();
-    doc["activeIdx"]   = g_store.activeIndex();
-    doc["title"]       = active ? active->title : "";
-    doc["loadedBytes"] = active ? active->bytes : 0;
-    doc["loadedChars"] = active ? active->chars : 0;
-    doc["progress"]    = g_typedChars;
-    doc["total"]       = active ? active->chars : 0;
-    doc["ch9329"]      = g_chInfo.responding ? "OK" : "TX_ONLY";
-    doc["usb"]         = g_chInfo.usbConnected ? 1 : 0;
-    doc["capsLock"]    = (g_chInfo.ledStatus & 0x02) ? 1 : 0;
-    doc["batMv"]       = readBatteryMv();
-    doc["swapBtn"]     = g_swapButtons ? 1 : 0;
-    doc["err"]         = g_errorMsg;
-
-    char buf[384];
+    doc["t"]   = "ack";
+    doc["ok"]  = ok ? 1 : 0;
+    doc["msg"] = msg ? msg : "";
+    char buf[192];
     serializeJson(doc, buf, sizeof(buf));
     g_ble.notifyJson(buf);
 }
@@ -193,10 +159,11 @@ void refreshDisplay(bool forceFull = false) {
     const PresetMeta* active = g_store.activePreset();
     UiSnapshot snap;
     snap.state          = g_state;
+    snap.bleActive      = g_ble.isActive();
     snap.bleConnected   = g_ble.isConnected();
     snap.ch9329Ok       = g_chInfo.responding;
     snap.ch9329Usb      = g_chInfo.usbConnected;
-    snap.swapButtons    = g_swapButtons;
+    snap.swapButtons    = SWAP_BUTTONS;
     snap.batteryPercent = batteryMvToPercent(readBatteryMv());
     snap.presetCount    = g_store.count();
     snap.presetIndex    = g_store.activeIndex();
@@ -210,12 +177,27 @@ void refreshDisplay(bool forceFull = false) {
     g_ui.render(snap, forceFull);
 }
 
-void updateStopPinAssignment() {
-    g_stopPin = g_swapButtons ? PIN_BTN_BOOT : PIN_BTN_PWR;
+void enableBle() {
+    if (g_ble.isActive()) return;
+    Serial.println("[BLE] Turning Bluetooth ON (TOP button held)");
+    g_ble.start(BLE_DEVICE_NAME);
+    g_bleLastActivityMs = millis();
+    refreshDisplay(false);
+}
+
+void disableBle() {
+    if (!g_ble.isActive()) return;
+    Serial.println("[BLE] Turning Bluetooth OFF");
+    g_ble.stop();
+    if (g_state == AppState::RECEIVING) {
+        g_state = (g_store.count() > 0) ? AppState::READY : AppState::IDLE;
+    }
+    refreshDisplay(false);
 }
 
 void powerOffDevice() {
     Serial.println("[PWR] Powering off...");
+    disableBle();
     g_hid.releaseAll();
     g_ui.showPowerOff();
 
@@ -229,17 +211,10 @@ void powerOffDevice() {
 
 struct InjectionContext {
     TypingConfig cfg;
-    size_t totalChars;
-    uint32_t lastNotifyMs;
 };
 
 bool onEmitKeystroke(const HidKeyStroke& stroke, size_t charIndex, void* rawCtx) {
     auto* ctx = static_cast<InjectionContext*>(rawCtx);
-
-    BleEvents ev = g_ble.consumeEvents();
-    if (ev.cmdStop) {
-        g_stopRequested = true;
-    }
     if (g_stopRequested) {
         return false;
     }
@@ -251,11 +226,6 @@ bool onEmitKeystroke(const HidKeyStroke& stroke, size_t charIndex, void* rawCtx)
     }
 
     g_typedChars = charIndex;
-    uint32_t now = millis();
-    if ((now - ctx->lastNotifyMs) >= 350 || charIndex == ctx->totalChars) {
-        ctx->lastNotifyMs = now;
-        sendBleStatus();
-    }
     return true;
 }
 
@@ -266,11 +236,15 @@ void startInjection() {
         return;
     }
 
+    // Turn off BLE automatically before typing to save power and avoid interference
+    if (g_ble.isActive()) {
+        disableBle();
+    }
+
     std::string text;
     if (!g_store.loadText(active->id, text) || text.empty()) {
         g_errorMsg = "Preset file read error";
         g_state = AppState::ERROR;
-        sendBleStatus();
         refreshDisplay(false);
         return;
     }
@@ -289,9 +263,7 @@ void startInjection() {
                   static_cast<unsigned>(text.size()),
                   static_cast<unsigned>(totalChars));
 
-    sendBleStatus();
     refreshDisplay(false);
-
     g_hid.releaseAll();
 
     // Brief settle delay so finger lifts off Top button cleanly
@@ -301,7 +273,7 @@ void startInjection() {
         delay(5);
     }
 
-    InjectionContext ctx{cfg, totalChars, millis()};
+    InjectionContext ctx{cfg};
     bool completed = false;
     if (!g_stopRequested) {
         completed = emitUtf8TextKeystrokes(
@@ -326,42 +298,9 @@ void startInjection() {
     }
 
     g_stopRequested = false;
-    g_btnBoot.sync();
-    g_btnPwr.sync();
-    sendBleStatus();
+    g_btnTop.sync();
+    g_btnBtm.sync();
     refreshDisplay(false);
-}
-
-void handleStartTrigger() {
-    if (g_store.count() == 0) return;
-    if (g_state == AppState::READY || g_state == AppState::STOPPED || g_state == AppState::DONE) {
-        startInjection();
-    }
-}
-
-void handleStopOrNextTrigger(bool fromPhysicalButton) {
-    if (g_state == AppState::INJECTING) {
-        g_stopRequested = true;
-        g_hid.releaseAll();
-        g_state = AppState::STOPPED;
-        sendBleStatus();
-        refreshDisplay(false);
-        return;
-    }
-
-    // While idle/ready/stopped/done, short-pressing the Bottom button cycles to the next saved preset!
-    if (fromPhysicalButton && g_store.count() > 1) {
-        g_store.selectNext();
-        g_typedChars = 0;
-        g_errorMsg.clear();
-        g_state = AppState::READY;
-        const PresetMeta* cur = g_store.activePreset();
-        Serial.printf("[BTN] Next preset -> #%u (%s)\n",
-                      cur ? static_cast<unsigned>(cur->id) : 0u,
-                      cur ? cur->title.c_str() : "");
-        sendBleStatus();
-        refreshDisplay(false);
-    }
 }
 
 }  // namespace
@@ -385,19 +324,14 @@ void setup() {
 
     Serial.begin(115200);
     delay(150);
-    Serial.println("\n=== Auto-Keyboard-Writer (ESP32-S3-ePaper-1.54 + CH9329 + Multi-Preset) ===");
+    Serial.println("\n=== Auto-Keyboard-Writer (On-Demand BLE + Multi-Preset + CH9329) ===");
 
-    // 5. Load saved user preferences & mount LittleFS multi-preset storage
-    g_prefs.begin("autokb", false);
-    g_swapButtons = g_prefs.getBool("swapBtn", DEFAULT_SWAP_BUTTONS != 0);
-    updateStopPinAssignment();
-
+    // 5. Mount LittleFS multi-preset storage (BLE stays OFF until TOP button is held)
     g_store.begin();
     g_state = (g_store.count() > 0) ? AppState::READY : AppState::IDLE;
 
-    // 6. Attach fast hardware interrupts for instant STOP response during injection
-    attachInterrupt(digitalPinToInterrupt(PIN_BTN_BOOT), onBootFalling, FALLING);
-    attachInterrupt(digitalPinToInterrupt(PIN_BTN_PWR), onPwrFalling, FALLING);
+    // 6. Attach fast hardware interrupt on BOTTOM button for instant STOP during injection
+    attachInterrupt(digitalPinToInterrupt(PIN_BTN_BTM), onBottomFalling, FALLING);
 
     // 7. Initialize CH9329 UART and probe chip
     g_hid.begin(PIN_CH9329_RX, PIN_CH9329_TX, CH9329_BAUD_RATE);
@@ -406,172 +340,158 @@ void setup() {
     Serial.printf("[CH9329] responding=%d usb=%d ver=0x%02X\n",
                   g_chInfo.responding, g_chInfo.usbConnected, g_chInfo.version);
 
-    // 8. Start BLE GATT Server
-    g_ble.begin(BLE_DEVICE_NAME);
-    Serial.println("[BLE] Advertising as " BLE_DEVICE_NAME);
-
-    // 9. Initialize e-Paper display and draw initial full-refresh UI
+    // 8. Initialize e-Paper display and draw initial full-refresh UI (BLE:OFF)
     g_ui.begin();
     refreshDisplay(true);
-    sendBleStatus();
 }
 
 void loop() {
-    // --- 1. Handle BLE Events ---
-    BleEvents ev = g_ble.consumeEvents();
-    bool needUi = false;
-    bool needNotify = false;
-    bool needPresetList = false;
+    // --- 1. Handle BLE Events (only while BLE is ON) ---
+    if (g_ble.isActive()) {
+        BleEvents ev = g_ble.consumeEvents();
+        bool needUi = false;
+        bool needPresetList = false;
 
-    if (ev.connChanged) {
-        Serial.printf("[BLE] Connected=%d\n", g_ble.isConnected());
-        needUi = true;
-        needNotify = true;
-        if (g_ble.isConnected()) {
+        if (ev.connChanged) {
+            g_bleLastActivityMs = millis();
+            Serial.printf("[BLE] Connected=%d\n", g_ble.isConnected());
+            needUi = true;
+            if (g_ble.isConnected()) {
+                needPresetList = true;
+            }
+        }
+
+        if (ev.transferStarted) {
+            g_bleLastActivityMs = millis();
+            g_state = AppState::RECEIVING;
+            g_errorMsg.clear();
+            needUi = true;
+        }
+
+        if (ev.transferError) {
+            g_bleLastActivityMs = millis();
+            g_state = AppState::ERROR;
+            g_errorMsg = g_ble.getLastError();
+            Serial.printf("[BLE] Transfer error: %s\n", g_errorMsg.c_str());
+            sendBleAck(false, g_errorMsg.c_str());
+            needUi = true;
+        }
+
+        if (ev.payloadReady) {
+            g_bleLastActivityMs = millis();
+            CompletedTransfer xfer;
+            if (g_ble.consumeCompletedTransfer(xfer)) {
+                std::string saveErr;
+                uint8_t savedId = g_store.savePreset(
+                    xfer.requestedId, xfer.title, xfer.text, xfer.cfg, saveErr);
+                if (savedId > 0) {
+                    g_typedChars = 0;
+                    g_errorMsg.clear();
+                    g_state = AppState::READY;
+                    Serial.printf("[FS] Saved preset #%u (%s): %u bytes\n",
+                                  static_cast<unsigned>(savedId),
+                                  xfer.title.c_str(),
+                                  static_cast<unsigned>(xfer.text.size()));
+                    sendBleAck(true, "Saved");
+                } else {
+                    g_errorMsg = saveErr;
+                    g_state = AppState::ERROR;
+                    Serial.printf("[FS] Save failed: %s\n", saveErr.c_str());
+                    sendBleAck(false, saveErr.c_str());
+                }
+            }
+            needUi = true;
             needPresetList = true;
         }
-    }
 
-    if (ev.transferStarted) {
-        g_state = AppState::RECEIVING;
-        g_errorMsg.clear();
-        needUi = true;
-        needNotify = true;
-    }
+        if (ev.cmdClear) {
+            g_bleLastActivityMs = millis();
+            g_store.clearAll();
+            g_typedChars = 0;
+            g_errorMsg.clear();
+            g_state = AppState::IDLE;
+            sendBleAck(true, "Cleared");
+            needUi = true;
+            needPresetList = true;
+        }
 
-    if (ev.transferError) {
-        g_state = AppState::ERROR;
-        g_errorMsg = g_ble.getLastError();
-        Serial.printf("[BLE] Transfer error: %s\n", g_errorMsg.c_str());
-        needUi = true;
-        needNotify = true;
-    }
-
-    if (ev.payloadReady) {
-        CompletedTransfer xfer;
-        if (g_ble.consumeCompletedTransfer(xfer)) {
-            std::string saveErr;
-            uint8_t savedId = g_store.savePreset(
-                xfer.requestedId, xfer.title, xfer.text, xfer.cfg, saveErr);
-            if (savedId > 0) {
+        if (ev.cmdSelectPreset) {
+            g_bleLastActivityMs = millis();
+            if (g_store.selectById(ev.selectId)) {
                 g_typedChars = 0;
                 g_errorMsg.clear();
                 g_state = AppState::READY;
-                Serial.printf("[FS] Saved preset #%u (%s): %u bytes\n",
-                              static_cast<unsigned>(savedId),
-                              xfer.title.c_str(),
-                              static_cast<unsigned>(xfer.text.size()));
-            } else {
-                g_errorMsg = saveErr;
-                g_state = AppState::ERROR;
-                Serial.printf("[FS] Save failed: %s\n", saveErr.c_str());
+                needUi = true;
+                needPresetList = true;
             }
         }
-        needUi = true;
-        needNotify = true;
-        needPresetList = true;
-    }
 
-    if (ev.cmdClear) {
-        g_store.clearAll();
-        g_typedChars = 0;
-        g_errorMsg.clear();
-        g_state = AppState::IDLE;
-        needUi = true;
-        needNotify = true;
-        needPresetList = true;
-    }
-
-    if (ev.cmdSelectPreset) {
-        if (g_store.selectById(ev.selectId)) {
-            g_typedChars = 0;
-            g_errorMsg.clear();
-            g_state = AppState::READY;
-            needUi = true;
+        if (ev.cmdDeletePreset) {
+            g_bleLastActivityMs = millis();
+            if (g_store.deletePreset(ev.deleteId)) {
+                g_typedChars = 0;
+                g_errorMsg.clear();
+                g_state = (g_store.count() > 0) ? AppState::READY : AppState::IDLE;
+                needUi = true;
+                needPresetList = true;
+            }
         }
-        needNotify = true;
-    }
 
-    if (ev.cmdDeletePreset) {
-        if (g_store.deletePreset(ev.deleteId)) {
-            g_typedChars = 0;
-            g_errorMsg.clear();
-            g_state = (g_store.count() > 0) ? AppState::READY : AppState::IDLE;
-            needUi = true;
+        if (ev.cmdListPresets) {
+            g_bleLastActivityMs = millis();
+            needPresetList = true;
         }
-        needNotify = true;
-        needPresetList = true;
+
+        if (needUi) {
+            refreshDisplay(false);
+        }
+        if (needPresetList) {
+            sendBlePresetList();
+        }
+
+        // Auto power-down BLE after 3 minutes of idle disconnect to preserve battery
+        if (!g_ble.isConnected() && (millis() - g_bleLastActivityMs) >= BLE_IDLE_TIMEOUT_MS) {
+            Serial.println("[BLE] Idle timeout -> turning Bluetooth OFF");
+            disableBle();
+        }
     }
 
-    if (ev.cmdNextPreset) {
+    // --- 2. Poll Physical Side Buttons ---
+    // TOP button: short press = START injection, long press (1.5s) = Toggle BLE ON/OFF
+    int topAction = g_btnTop.poll(BLE_HOLD_MS);
+    // BOTTOM button: short press = NEXT preset (when idle), long press (3.5s) = Power off
+    int btmAction = g_btnBtm.poll(PWR_LONG_PRESS_MS);
+
+    if (btmAction == 2 && PIN_BTN_BTM == PIN_BTN_PWR) {
+        powerOffDevice();
+    }
+
+    if (topAction == 2) {
+        if (g_ble.isActive()) {
+            disableBle();
+        } else {
+            enableBle();
+        }
+    } else if (topAction == 1) {
         if (g_store.count() > 0) {
+            Serial.println("[BTN] TOP short press -> START injection");
+            startInjection();
+        }
+    } else if (btmAction == 1) {
+        if (g_store.count() > 1) {
             g_store.selectNext();
             g_typedChars = 0;
             g_errorMsg.clear();
             g_state = AppState::READY;
-            needUi = true;
+            const PresetMeta* cur = g_store.activePreset();
+            Serial.printf("[BTN] BOTTOM short press -> NEXT preset #%u (%s)\n",
+                          cur ? static_cast<unsigned>(cur->id) : 0u,
+                          cur ? cur->title.c_str() : "");
+            refreshDisplay(false);
+            if (g_ble.isConnected()) {
+                sendBlePresetList();
+            }
         }
-        needNotify = true;
-    }
-
-    if (ev.cmdListPresets) {
-        needPresetList = true;
-    }
-
-    if (ev.cmdPingCh9329) {
-        g_chInfo = g_hid.queryInfo(150);
-        needUi = true;
-        needNotify = true;
-    }
-
-    if (ev.cmdToggleSwap) {
-        g_swapButtons = !g_swapButtons;
-        g_prefs.putBool("swapBtn", g_swapButtons);
-        updateStopPinAssignment();
-        Serial.printf("[BTN] Swap buttons -> %d\n", g_swapButtons);
-        needUi = true;
-        needNotify = true;
-    }
-
-    if (ev.cmdStatus) {
-        needNotify = true;
-    }
-
-    if (ev.cmdStop) {
-        handleStopOrNextTrigger(false);
-    }
-
-    if (needUi) {
-        refreshDisplay(false);
-    }
-    if (needNotify) {
-        sendBleStatus();
-    }
-    if (needPresetList) {
-        sendBlePresetList();
-    }
-
-    if (ev.cmdStart) {
-        handleStartTrigger();
-    }
-
-    // --- 2. Poll Physical Side Buttons ---
-    int bootAction = g_btnBoot.poll(0);
-    int pwrAction  = g_btnPwr.poll(PWR_LONG_PRESS_MS);
-
-    if (pwrAction == 2) {
-        powerOffDevice();
-    }
-
-    const int topAction = g_swapButtons ? pwrAction : bootAction;
-    const int btmAction = g_swapButtons ? bootAction : pwrAction;
-
-    if (topAction == 1) {
-        Serial.println("[BTN] TOP button pressed -> START injection");
-        handleStartTrigger();
-    } else if (btmAction == 1) {
-        Serial.println("[BTN] BOTTOM button pressed -> STOP / NEXT preset");
-        handleStopOrNextTrigger(true);
     }
 
     // Periodic CH9329 USB status refresh every 15s while idle
@@ -582,7 +502,6 @@ void loop() {
         if (info.responding != g_chInfo.responding || info.usbConnected != g_chInfo.usbConnected) {
             g_chInfo = info;
             refreshDisplay(false);
-            sendBleStatus();
         }
     }
 

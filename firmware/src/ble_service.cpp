@@ -14,6 +14,7 @@ SemaphoreHandle_t g_mutex = nullptr;
 NimBLEServer* g_server = nullptr;
 NimBLECharacteristic* g_txChar = nullptr;
 
+volatile bool g_active = false;
 volatile bool g_connected = false;
 BleEvents g_events{};
 
@@ -44,15 +45,18 @@ void unlock() {
 
 class ServerCallbacks : public NimBLEServerCallbacks {
 public:
-    explicit ServerCallbacks(BleServiceManager* mgr) : mgr_(mgr) {}
+    explicit ServerCallbacks(BleServiceManager* mgr = nullptr) : mgr_(mgr) {}
+    void setManager(BleServiceManager* mgr) { mgr_ = mgr; }
 
     void onConnect(NimBLEServer* /*pServer*/) override {
-        mgr_->setConnected(true);
+        if (mgr_) mgr_->setConnected(true);
     }
 
     void onDisconnect(NimBLEServer* /*pServer*/) override {
-        mgr_->setConnected(false);
-        NimBLEDevice::startAdvertising();
+        if (mgr_) mgr_->setConnected(false);
+        if (g_active) {
+            NimBLEDevice::startAdvertising();
+        }
     }
 
 private:
@@ -61,11 +65,12 @@ private:
 
 class RxCharCallbacks : public NimBLECharacteristicCallbacks {
 public:
-    explicit RxCharCallbacks(BleServiceManager* mgr) : mgr_(mgr) {}
+    explicit RxCharCallbacks(BleServiceManager* mgr = nullptr) : mgr_(mgr) {}
+    void setManager(BleServiceManager* mgr) { mgr_ = mgr; }
 
     void onWrite(NimBLECharacteristic* pCharacteristic) override {
         std::string val = pCharacteristic->getValue();
-        if (!val.empty()) {
+        if (mgr_ && !val.empty()) {
             mgr_->handleRxPacket(reinterpret_cast<const uint8_t*>(val.data()), val.size());
         }
     }
@@ -74,29 +79,46 @@ private:
     BleServiceManager* mgr_;
 };
 
-void BleServiceManager::begin(const char* deviceName) {
+namespace {
+ServerCallbacks g_serverCb;
+RxCharCallbacks g_rxCb;
+}  // namespace
+
+void BleServiceManager::start(const char* deviceName) {
+    if (g_active) return;
+
     if (!g_mutex) {
         g_mutex = xSemaphoreCreateMutex();
     }
+
+    lock();
+    g_receiving = false;
+    g_rxBuf.clear();
+    g_connected = false;
+    g_active = true;
+    unlock();
+
+    g_serverCb.setManager(this);
+    g_rxCb.setManager(this);
 
     NimBLEDevice::init(deviceName);
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
     NimBLEDevice::setMTU(247);
 
     g_server = NimBLEDevice::createServer();
-    g_server->setCallbacks(new ServerCallbacks(this));
+    g_server->setCallbacks(&g_serverCb);
 
     NimBLEService* service = g_server->createService(BLE_SERVICE_UUID);
 
     NimBLECharacteristic* rxChar = service->createCharacteristic(
         BLE_CHAR_RX_UUID,
         NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
-    rxChar->setCallbacks(new RxCharCallbacks(this));
+    rxChar->setCallbacks(&g_rxCb);
 
     g_txChar = service->createCharacteristic(
         BLE_CHAR_TX_UUID,
         NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
-    g_txChar->setValue("{\"t\":\"st\",\"state\":\"IDLE\"}");
+    g_txChar->setValue("{\"t\":\"ack\",\"ok\":1}");
 
     service->start();
 
@@ -108,8 +130,35 @@ void BleServiceManager::begin(const char* deviceName) {
     NimBLEDevice::startAdvertising();
 }
 
+void BleServiceManager::stop() {
+    if (!g_active) return;
+
+    lock();
+    g_active = false;
+    g_connected = false;
+    g_receiving = false;
+    g_rxBuf.clear();
+    unlock();
+
+    NimBLEDevice::stopAdvertising();
+    if (g_server) {
+        auto peers = g_server->getPeerDevices();
+        for (uint16_t handle : peers) {
+            g_server->disconnect(handle);
+        }
+    }
+    delay(40);
+    NimBLEDevice::deinit(true);
+    g_server = nullptr;
+    g_txChar = nullptr;
+}
+
+bool BleServiceManager::isActive() const {
+    return g_active;
+}
+
 bool BleServiceManager::isConnected() const {
-    return g_connected;
+    return g_active && g_connected;
 }
 
 void BleServiceManager::setConnected(bool connected) {
@@ -152,7 +201,7 @@ std::string BleServiceManager::getLastError() const {
 }
 
 void BleServiceManager::notifyJson(const char* jsonStr) {
-    if (!g_txChar || !jsonStr) return;
+    if (!g_active || !g_txChar || !jsonStr) return;
     g_txChar->setValue(reinterpret_cast<const uint8_t*>(jsonStr), strlen(jsonStr));
     if (g_connected) {
         g_txChar->notify();
@@ -307,13 +356,12 @@ void BleServiceManager::handleControl(const uint8_t* payload, size_t len) {
     if (len < 1) return;
     lock();
     switch (payload[0]) {
-        case CTRL_START:         g_events.cmdStart = true; break;
-        case CTRL_STOP:          g_events.cmdStop = true; break;
-        case CTRL_CLEAR:         g_events.cmdClear = true; break;
-        case CTRL_STATUS:        g_events.cmdStatus = true; break;
-        case CTRL_PING_CH9329:   g_events.cmdPingCh9329 = true; break;
-        case CTRL_TOGGLE_SWAP:   g_events.cmdToggleSwap = true; break;
-        case CTRL_LIST_PRESETS:  g_events.cmdListPresets = true; break;
+        case CTRL_CLEAR:
+            g_events.cmdClear = true;
+            break;
+        case CTRL_LIST_PRESETS:
+            g_events.cmdListPresets = true;
+            break;
         case CTRL_SELECT_PRESET:
             if (len >= 2) {
                 g_events.cmdSelectPreset = true;
@@ -325,9 +373,6 @@ void BleServiceManager::handleControl(const uint8_t* payload, size_t len) {
                 g_events.cmdDeletePreset = true;
                 g_events.deleteId = payload[1];
             }
-            break;
-        case CTRL_NEXT_PRESET:
-            g_events.cmdNextPreset = true;
             break;
         default:
             break;

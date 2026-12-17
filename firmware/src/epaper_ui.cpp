@@ -80,7 +80,11 @@ void EpaperUi::drawFrame(const UiSnapshot& snap) {
     g_epd.setTextColor(GxEPD_WHITE);
 
     g_epd.setCursor(6, 7);
-    g_epd.print(snap.bleConnected ? "BLE:LINK" : "BLE:ADV ");
+    if (!snap.bleActive) {
+        g_epd.print("BLE:OFF ");
+    } else {
+        g_epd.print(snap.bleConnected ? "BLE:LINK" : "BLE:ADV ");
+    }
 
     g_epd.setCursor(74, 7);
     if (snap.ch9329Ok) {
@@ -97,14 +101,21 @@ void EpaperUi::drawFrame(const UiSnapshot& snap) {
     }
 
     // --- Main State Badge (y = 28..60) ---
-    const bool invertBadge = (snap.state == AppState::INJECTING || snap.state == AppState::ERROR);
+    const char* badgeText = stateLabel(snap.state);
+    if (snap.state == AppState::IDLE && !snap.bleActive) {
+        badgeText = "NO TEXT";
+    } else if (snap.bleActive && snap.state != AppState::INJECTING &&
+               snap.state != AppState::RECEIVING && snap.state != AppState::ERROR) {
+        badgeText = snap.bleConnected ? "BLE LINK" : "BLE ON";
+    }
+    const bool invertBadge = (snap.state == AppState::INJECTING || snap.state == AppState::ERROR || snap.bleActive);
     if (invertBadge) {
         g_epd.fillRoundRect(10, 28, 180, 32, 5, GxEPD_BLACK);
-        drawCenteredText(51, stateLabel(snap.state), &FreeSansBold12pt7b, GxEPD_WHITE);
+        drawCenteredText(51, badgeText, &FreeSansBold12pt7b, GxEPD_WHITE);
     } else {
         g_epd.drawRoundRect(10, 28, 180, 32, 5, GxEPD_BLACK);
         g_epd.drawRoundRect(11, 29, 178, 30, 4, GxEPD_BLACK);
-        drawCenteredText(51, stateLabel(snap.state), &FreeSansBold12pt7b, GxEPD_BLACK);
+        drawCenteredText(51, badgeText, &FreeSansBold12pt7b, GxEPD_BLACK);
     }
 
     // --- Body Info (y = 66..144) ---
@@ -118,14 +129,23 @@ void EpaperUi::drawFrame(const UiSnapshot& snap) {
         g_epd.setCursor(10, 94);
         g_epd.print(snap.errorMsg.substr(0, 28).c_str());
     } else if (snap.presetCount == 0 && snap.state != AppState::RECEIVING) {
-        g_epd.setCursor(12, 78);
-        g_epd.print("No presets saved yet.");
-        g_epd.setCursor(12, 96);
-        g_epd.print("Connect via GitHub Pages");
-        g_epd.setCursor(12, 112);
-        g_epd.print("BLE: " BLE_DEVICE_NAME);
-        g_epd.setCursor(12, 128);
-        g_epd.print("Save up to 16 texts!");
+        if (!snap.bleActive) {
+            g_epd.setCursor(12, 78);
+            g_epd.print("No presets saved yet.");
+            g_epd.setCursor(12, 96);
+            g_epd.print("Hold TOP button (1.5s)");
+            g_epd.setCursor(12, 112);
+            g_epd.print("to turn Bluetooth ON.");
+        } else {
+            g_epd.setCursor(12, 78);
+            g_epd.print("Bluetooth Ready!");
+            g_epd.setCursor(12, 96);
+            g_epd.print("Device: " BLE_DEVICE_NAME);
+            g_epd.setCursor(12, 112);
+            g_epd.print("Send .txt from Web Page");
+            g_epd.setCursor(12, 128);
+            g_epd.print("Hold TOP to turn BLE OFF");
+        }
     } else {
         // Active slot header strip: "[2/5] My Title"
         g_epd.fillRect(10, 66, 180, 16, GxEPD_BLACK);
@@ -169,8 +189,6 @@ void EpaperUi::drawFrame(const UiSnapshot& snap) {
     g_epd.drawFastHLine(0, 148, 200, GxEPD_BLACK);
     g_epd.drawFastHLine(0, 149, 200, GxEPD_BLACK);
 
-    const char* topName = snap.swapButtons ? "PWR " : "BOOT";
-    const char* btmName = snap.swapButtons ? "BOOT" : "PWR ";
     const bool showNext = (snap.state != AppState::INJECTING && snap.presetCount > 1);
 
     // Top button row
@@ -179,8 +197,8 @@ void EpaperUi::drawFrame(const UiSnapshot& snap) {
     g_epd.setCursor(28, 167);
     g_epd.print("START");
     g_epd.setFont(nullptr);
-    g_epd.setCursor(104, 159);
-    g_epd.printf("TOP (%s)", topName);
+    g_epd.setCursor(98, 159);
+    g_epd.print(snap.bleActive ? "Hold:BLE OFF" : "Hold:BLE ON");
 
     // Bottom button row: STOP while injecting, NEXT when idle with >1 presets
     g_epd.fillTriangle(12, 181, 22, 181, 17, 190, GxEPD_BLACK);
@@ -188,8 +206,8 @@ void EpaperUi::drawFrame(const UiSnapshot& snap) {
     g_epd.setCursor(28, 191);
     g_epd.print(showNext ? "NEXT" : "STOP");
     g_epd.setFont(nullptr);
-    g_epd.setCursor(104, 183);
-    g_epd.printf("BTM (%s)", btmName);
+    g_epd.setCursor(98, 183);
+    g_epd.print(snap.state == AppState::INJECTING ? "Press:STOP" : "Hold:OFF");
 }
 
 void EpaperUi::showPowerOff() {

@@ -1,11 +1,5 @@
 import {
   AutoKeyboardBleClient,
-  CTRL_CLEAR,
-  CTRL_NEXT_PRESET,
-  CTRL_PING_CH9329,
-  CTRL_START,
-  CTRL_STOP,
-  CTRL_TOGGLE_SWAP,
   MAX_PAYLOAD_BYTES,
   MAX_PRESETS,
 } from './ble.js';
@@ -39,6 +33,7 @@ const el = {
   progressTitle: document.getElementById('progressTitle'),
   progressPct: document.getElementById('progressPct'),
   progressFill: document.getElementById('progressFill'),
+  transferNotice: document.getElementById('transferNotice'),
 
   presetCountBadge: document.getElementById('presetCountBadge'),
   btnRefreshPresets: document.getElementById('btnRefreshPresets'),
@@ -52,37 +47,6 @@ const el = {
   optIme: document.getElementById('optIme'),
   optStartKr: document.getElementById('optStartKr'),
   optEnterMode: document.getElementById('optEnterMode'),
-
-  btnSwapBtn: document.getElementById('btnSwapBtn'),
-  hwCapTop: document.getElementById('hwCapTop'),
-  hwCapBtm: document.getElementById('hwCapBtm'),
-  btnRemoteStart: document.getElementById('btnRemoteStart'),
-  btnRemoteStop: document.getElementById('btnRemoteStop'),
-  btnRemoteNext: document.getElementById('btnRemoteNext'),
-  btnPingHid: document.getElementById('btnPingHid'),
-
-  epdBle: document.getElementById('epdBle'),
-  epdHid: document.getElementById('epdHid'),
-  epdBat: document.getElementById('epdBat'),
-  epdBadge: document.getElementById('epdBadge'),
-  epdSlotStrip: document.getElementById('epdSlotStrip'),
-  epdTextInfo: document.getElementById('epdTextInfo'),
-  epdBarFill: document.getElementById('epdBarFill'),
-  epdPct: document.getElementById('epdPct'),
-  epdPreview: document.getElementById('epdPreview'),
-  epdTopPin: document.getElementById('epdTopPin'),
-  epdBtmAction: document.getElementById('epdBtmAction'),
-  epdBtmPin: document.getElementById('epdBtmPin'),
-
-  guideTopLabel: document.getElementById('guideTopLabel'),
-  guideBtmLabel: document.getElementById('guideBtmLabel'),
-
-  telCh9329: document.getElementById('telCh9329'),
-  telUsb: document.getElementById('telUsb'),
-  telBat: document.getElementById('telBat'),
-
-  logBox: document.getElementById('logBox'),
-  btnClearLog: document.getElementById('btnClearLog'),
 
   fwVersionBadge: document.getElementById('fwVersionBadge'),
   btnSelectV2: document.getElementById('btnSelectV2'),
@@ -99,41 +63,16 @@ const el = {
 
 let isBusyTransfer = false;
 let devicePresets = [];
-let lastDeviceStatus = {
-  state: 'IDLE',
-  presetCount: 0,
-  activeId: 0,
-  activeIdx: -1,
-  title: '',
-  loadedBytes: 0,
-  loadedChars: 0,
-  progress: 0,
-  total: 0,
-  ch9329: '-',
-  usb: 0,
-  batMv: 0,
-  swapBtn: 0,
-  err: '',
-};
+let activePresetId = 0;
 
-function appendLog(msg, level = 'info') {
-  const now = new Date();
-  const ts = now.toTimeString().slice(0, 8);
-  const line = document.createElement('div');
+function showNotice(msg, level = 'ok') {
+  el.transferNotice.textContent = msg;
+  el.transferNotice.dataset.level = level;
+  el.transferNotice.hidden = false;
+}
 
-  const timeSpan = document.createElement('span');
-  timeSpan.className = 'log-line-time';
-  timeSpan.textContent = `[${ts}] `;
-  line.appendChild(timeSpan);
-
-  const msgSpan = document.createElement('span');
-  if (level === 'error') msgSpan.className = 'log-line-err';
-  if (level === 'ok') msgSpan.className = 'log-line-ok';
-  msgSpan.textContent = msg;
-  line.appendChild(msgSpan);
-
-  el.logBox.appendChild(line);
-  el.logBox.scrollTop = el.logBox.scrollHeight;
+function hideNotice() {
+  el.transferNotice.hidden = true;
 }
 
 function getOptions() {
@@ -150,7 +89,7 @@ function saveOptions() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(getOptions()));
   } catch {
-    // Ignore storage quota / private mode errors
+    // Ignore private mode / quota errors
   }
 }
 
@@ -225,23 +164,15 @@ function updateStats() {
   syncActionStates();
 }
 
-function mvToPercent(mv) {
-  if (!mv || mv < 2500) return -1;
-  if (mv >= 4180) return 100;
-  if (mv <= 3300) return 0;
-  return Math.round(((mv - 3300) * 100) / (4180 - 3300));
-}
-
 function renderPresetList() {
   const count = devicePresets.length;
   el.presetCountBadge.textContent = `${count} / ${MAX_PRESETS}`;
-
   el.presetList.textContent = '';
 
   if (!ble.isConnected) {
     const empty = document.createElement('div');
     empty.className = 'preset-empty';
-    empty.textContent = 'BLE 연결 후 기기에 저장된 전문 목록이 여기에 표시됩니다.';
+    empty.textContent = '위쪽 버튼을 1.5초 길게 눌러 블루투스를 켠 뒤 [BLE 연결]을 누르면 저장된 목록이 표시됩니다.';
     el.presetList.appendChild(empty);
     return;
   }
@@ -249,15 +180,13 @@ function renderPresetList() {
   if (count === 0) {
     const empty = document.createElement('div');
     empty.className = 'preset-empty';
-    empty.textContent = '저장된 전문이 없습니다. 위 에디터에서 [새 슬롯으로 기기에 저장]을 눌러 추가하세요.';
+    empty.textContent = '저장된 전문이 없습니다. 위에서 [새 슬롯으로 기기에 저장]을 눌러 추가하세요.';
     el.presetList.appendChild(empty);
     return;
   }
 
-  const isInjecting = lastDeviceStatus.state === 'INJECTING';
-
   devicePresets.forEach((item, index) => {
-    const isActive = item.id === lastDeviceStatus.activeId;
+    const isActive = item.id === activePresetId;
     const row = document.createElement('div');
     row.className = 'preset-row';
     row.dataset.active = String(isActive);
@@ -265,9 +194,7 @@ function renderPresetList() {
     const main = document.createElement('div');
     main.className = 'preset-main';
     main.addEventListener('click', () => {
-      if (!isInjecting && !isActive) {
-        selectPresetOnDevice(item.id, item.title);
-      }
+      if (!isActive) selectPresetOnDevice(item.id, item.title);
     });
 
     const titleLine = document.createElement('div');
@@ -305,7 +232,6 @@ function renderPresetList() {
       btnSelect.type = 'button';
       btnSelect.className = 'btn-sm';
       btnSelect.textContent = '선택';
-      btnSelect.disabled = isInjecting;
       btnSelect.addEventListener('click', () => selectPresetOnDevice(item.id, item.title));
       btns.appendChild(btnSelect);
     }
@@ -314,7 +240,6 @@ function renderPresetList() {
     btnDel.type = 'button';
     btnDel.className = 'btn-sm';
     btnDel.textContent = '삭제';
-    btnDel.disabled = isInjecting;
     btnDel.addEventListener('click', () => deletePresetOnDevice(item.id, item.title));
     btns.appendChild(btnDel);
 
@@ -324,191 +249,51 @@ function renderPresetList() {
   });
 }
 
+function syncActionStates() {
+  const connected = ble.isConnected;
+  const text = el.payloadInput.value;
+  const byteLen = new TextEncoder().encode(text).length;
+  const validPayload = byteLen > 0 && byteLen <= MAX_PAYLOAD_BYTES;
+  const count = devicePresets.length;
+  const hasActiveSlot = activePresetId > 0 && count > 0;
+
+  el.btnSendBle.disabled = !connected || isBusyTransfer || !validPayload || count >= MAX_PRESETS;
+  el.btnOverwriteBle.disabled = !connected || isBusyTransfer || !validPayload || !hasActiveSlot;
+  el.btnRefreshPresets.disabled = !connected || isBusyTransfer;
+  el.btnClearDevice.disabled = !connected || isBusyTransfer || count === 0;
+}
+
 async function selectPresetOnDevice(id, title) {
   try {
     await ble.selectPreset(id);
-    appendLog(`전문 선택: "${title || `Preset #${id}`}"`);
+    showNotice(`"${title || `Preset #${id}`}" 슬롯을 선택했습니다.`, 'ok');
   } catch (err) {
-    appendLog(`전문 선택 실패: ${err.message}`, 'error');
+    showNotice(`선택 실패: ${err.message}`, 'error');
   }
 }
 
 async function deletePresetOnDevice(id, title) {
   try {
     await ble.deletePreset(id);
-    appendLog(`전문 삭제: "${title || `Preset #${id}`}"`);
+    showNotice(`"${title || `Preset #${id}`}" 슬롯을 삭제했습니다.`, 'ok');
   } catch (err) {
-    appendLog(`전문 삭제 실패: ${err.message}`, 'error');
+    showNotice(`삭제 실패: ${err.message}`, 'error');
   }
-}
-
-function updateDeviceMirror(status) {
-  lastDeviceStatus = { ...lastDeviceStatus, ...status };
-  const connected = ble.isConnected;
-  const presetCount = lastDeviceStatus.presetCount || 0;
-  const activeIdx = lastDeviceStatus.activeIdx ?? -1;
-
-  // Top bar on e-Paper mirror
-  el.epdBle.textContent = connected ? 'BLE:LINK' : 'BLE:ADV';
-  if (!connected) {
-    el.epdHid.textContent = 'HID:--';
-    el.epdBat.textContent = '--%';
-  } else {
-    el.epdHid.textContent = lastDeviceStatus.ch9329 === 'OK' ? (lastDeviceStatus.usb ? 'HID:USB' : 'HID:OK') : 'HID:TX';
-    const pct = mvToPercent(lastDeviceStatus.batMv);
-    el.epdBat.textContent = pct >= 0 ? `B:${pct}%` : 'USB';
-  }
-
-  // State badge
-  const stateMap = {
-    IDLE: 'WAIT BLE',
-    RECEIVING: 'SAVING...',
-    READY: 'READY',
-    INJECTING: 'INJECTING',
-    STOPPED: 'STOPPED',
-    DONE: 'DONE!',
-    ERROR: 'ERROR',
-  };
-  const label = stateMap[lastDeviceStatus.state] || lastDeviceStatus.state || 'WAIT BLE';
-  el.epdBadge.textContent = label;
-  el.epdBadge.dataset.invert = String(lastDeviceStatus.state === 'INJECTING' || lastDeviceStatus.state === 'ERROR');
-
-  // Active slot header strip
-  if (presetCount > 0) {
-    const shownIdx = activeIdx >= 0 ? activeIdx + 1 : 1;
-    el.epdSlotStrip.textContent = `[${shownIdx}/${presetCount}] ${lastDeviceStatus.title || 'Preset'}`;
-    el.epdSlotStrip.hidden = false;
-  } else {
-    el.epdSlotStrip.hidden = true;
-  }
-
-  // Metrics & progress
-  const loadedChars = lastDeviceStatus.loadedChars || 0;
-  const loadedBytes = lastDeviceStatus.loadedBytes || 0;
-  const progress = lastDeviceStatus.progress || 0;
-  const total = lastDeviceStatus.total || loadedChars;
-  const pct = total > 0 ? Math.min(100, Math.round((progress * 100) / total)) : 0;
-
-  el.epdTextInfo.textContent = `Size: ${loadedChars} chars (${loadedBytes} B)`;
-  el.epdBarFill.style.width = `${pct}%`;
-  el.epdPct.textContent = `${pct}%`;
-
-  if (lastDeviceStatus.state === 'ERROR' && lastDeviceStatus.err) {
-    el.epdPreview.textContent = `ERR: ${lastDeviceStatus.err}`;
-  } else if (presetCount === 0) {
-    el.epdPreview.textContent = connected ? '전문을 기기에 저장해 주세요' : 'BLE 연결 후 전문 저장';
-  } else if (lastDeviceStatus.state === 'INJECTING') {
-    el.epdPreview.textContent = `주입 중: ${progress} / ${total}`;
-  } else if (lastDeviceStatus.state === 'STOPPED') {
-    el.epdPreview.textContent = `중지됨 (${progress}/${total})`;
-  } else if (lastDeviceStatus.state === 'DONE') {
-    el.epdPreview.textContent = `주입 완료 (${total} chars)`;
-  } else {
-    el.epdPreview.textContent = presetCount > 1 ? '위: 시작 · 아래: 다음 전문' : '위 버튼을 눌러 주입 시작';
-  }
-
-  // Button mapping mirror
-  const swapped = Boolean(lastDeviceStatus.swapBtn);
-  const showNext = lastDeviceStatus.state !== 'INJECTING' && presetCount > 1;
-  el.epdTopPin.textContent = swapped ? 'TOP (PWR)' : 'TOP (BOOT)';
-  el.epdBtmPin.textContent = swapped ? 'BTM (BOOT)' : 'BTM (PWR)';
-  el.epdBtmAction.textContent = showNext ? '▼ NEXT' : '▼ STOP';
-  el.guideTopLabel.textContent = swapped ? '▲ 위 버튼 (PWR / GPIO18)' : '▲ 위 버튼 (BOOT / GPIO0)';
-  el.guideBtmLabel.textContent = swapped ? '▼ 아래 버튼 (BOOT / GPIO0)' : '▼ 아래 버튼 (PWR / GPIO18)';
-
-  // Telemetry grid
-  if (!connected) {
-    el.telCh9329.textContent = '-';
-    el.telUsb.textContent = '-';
-    el.telBat.textContent = '-';
-  } else {
-    el.telCh9329.textContent = lastDeviceStatus.ch9329 === 'OK' ? '응답 정상' : '단방향 TX';
-    el.telUsb.textContent = lastDeviceStatus.ch9329 === 'OK' ? (lastDeviceStatus.usb ? 'PC 연결됨' : '미연결') : '확인 불가';
-    const batPct = mvToPercent(lastDeviceStatus.batMv);
-    el.telBat.textContent = batPct >= 0 ? `${(lastDeviceStatus.batMv / 1000).toFixed(2)}V (${batPct}%)` : 'USB 전원';
-  }
-
-  // Live injection progress bar in editor panel
-  if (!isBusyTransfer) {
-    if (lastDeviceStatus.state === 'INJECTING') {
-      el.progressBlock.hidden = false;
-      el.progressTitle.textContent = `키보드 주입 중 (${progress} / ${total} 글자)`;
-      el.progressPct.textContent = `${pct}%`;
-      el.progressFill.style.width = `${pct}%`;
-      el.progressFill.dataset.mode = 'injecting';
-    } else if (lastDeviceStatus.state === 'DONE' && total > 0) {
-      el.progressBlock.hidden = false;
-      el.progressTitle.textContent = `주입 완료 (${total} 글자)`;
-      el.progressPct.textContent = '100%';
-      el.progressFill.style.width = '100%';
-      el.progressFill.dataset.mode = 'injecting';
-    } else if (lastDeviceStatus.state === 'STOPPED') {
-      el.progressBlock.hidden = false;
-      el.progressTitle.textContent = `사용자에 의해 중지됨 (${progress} / ${total} 글자)`;
-      el.progressPct.textContent = `${pct}%`;
-      el.progressFill.style.width = `${pct}%`;
-      el.progressFill.dataset.mode = '';
-    }
-  }
-
-  renderPresetList();
-  syncActionStates();
-}
-
-function syncActionStates() {
-  const connected = ble.isConnected;
-  const text = el.payloadInput.value;
-  const byteLen = new TextEncoder().encode(text).length;
-  const isInjecting = lastDeviceStatus.state === 'INJECTING';
-  const presetCount = lastDeviceStatus.presetCount || 0;
-  const hasActiveSlot = (lastDeviceStatus.activeId || 0) > 0 && presetCount > 0;
-  const validPayload = byteLen > 0 && byteLen <= MAX_PAYLOAD_BYTES;
-
-  el.btnSendBle.disabled = !connected || isBusyTransfer || isInjecting || !validPayload || presetCount >= MAX_PRESETS;
-  el.btnOverwriteBle.disabled = !connected || isBusyTransfer || isInjecting || !validPayload || !hasActiveSlot;
-  el.btnRefreshPresets.disabled = !connected || isInjecting;
-  el.btnClearDevice.disabled = !connected || isInjecting || presetCount === 0;
-  el.btnSwapBtn.disabled = !connected || isInjecting;
-  el.btnPingHid.disabled = !connected || isInjecting;
-  el.btnRemoteStart.disabled = !connected || isBusyTransfer || isInjecting || !hasActiveSlot;
-  el.btnRemoteStop.disabled = !connected || !isInjecting;
-  el.btnRemoteNext.disabled = !connected || isBusyTransfer || isInjecting || presetCount < 2;
-
-  el.hwCapTop.disabled = el.btnRemoteStart.disabled;
-  el.hwCapBtm.disabled = !connected || (!isInjecting && presetCount < 2);
 }
 
 const ble = new AutoKeyboardBleClient({
-  onStatus(status) {
-    const prevState = lastDeviceStatus.state;
-    const prevActive = lastDeviceStatus.activeId;
-    updateDeviceMirror(status);
-
-    if (status.state !== prevState) {
-      if (status.state === 'READY') {
-        appendLog(`준비 완료: "${status.title || 'Preset'}" (${status.loadedChars}자). 위 버튼으로 주입을 시작하세요.`, 'ok');
-      } else if (status.state === 'INJECTING') {
-        appendLog(`키보드 주입 시작: "${status.title || 'Preset'}". 아래 버튼으로 언제든 중지할 수 있습니다.`);
-      } else if (status.state === 'DONE') {
-        appendLog('전문 주입이 완료되었습니다.', 'ok');
-      } else if (status.state === 'STOPPED') {
-        appendLog(`주입이 중지되었습니다 (${status.progress}/${status.total}).`, 'error');
-      } else if (status.state === 'ERROR') {
-        appendLog(`기기 오류: ${status.err || '전송 실패'}`, 'error');
-      }
-    } else if (status.activeId && status.activeId !== prevActive) {
-      appendLog(`활성 전문 변경: [${(status.activeIdx ?? 0) + 1}/${status.presetCount}] "${status.title}"`);
-    }
-  },
   onPresets(items, activeId) {
     devicePresets = items;
-    if (activeId) {
-      lastDeviceStatus.activeId = activeId;
-    }
-    lastDeviceStatus.presetCount = items.length;
+    activePresetId = activeId || 0;
     renderPresetList();
     syncActionStates();
-    appendLog(`저장된 전문 목록 동기화 완료 (${items.length}개)`);
+  },
+  onAck(ok, msg) {
+    if (ok) {
+      showNotice('ESP32-S3 내장 플래시에 저장되었습니다.', 'ok');
+    } else {
+      showNotice(`기기 오류: ${msg || '저장에 실패했습니다.'}`, 'error');
+    }
   },
   onConnectionChange(connected, name) {
     el.connPill.dataset.connected = String(connected);
@@ -518,23 +303,12 @@ const ble = new AutoKeyboardBleClient({
     if (!connected) {
       isBusyTransfer = false;
       devicePresets = [];
-      updateDeviceMirror({
-        state: 'IDLE',
-        presetCount: 0,
-        activeId: 0,
-        activeIdx: -1,
-        title: '',
-        loadedBytes: 0,
-        loadedChars: 0,
-        progress: 0,
-        total: 0,
-      });
+      activePresetId = 0;
     } else {
-      syncActionStates();
+      hideNotice();
     }
-  },
-  onLog(msg) {
-    appendLog(msg);
+    renderPresetList();
+    syncActionStates();
   },
 });
 
@@ -543,31 +317,34 @@ async function uploadToDevice(targetSlotId) {
   if (!text) return;
 
   isBusyTransfer = true;
+  hideNotice();
   el.progressBlock.hidden = false;
-  el.progressTitle.textContent = targetSlotId > 0 ? '선택 슬롯 덮어쓰기 전송 중...' : '새 슬롯 BLE 전송 중...';
+  el.progressTitle.textContent = targetSlotId > 0 ? '선택 슬롯 덮어쓰는 중...' : '기기로 전송 중...';
   el.progressPct.textContent = '0%';
   el.progressFill.style.width = '0%';
-  el.progressFill.dataset.mode = '';
   syncActionStates();
 
   try {
-    const opts = {
-      ...getOptions(),
-      id: targetSlotId,
-      title: deriveTitle(text),
-    };
-    await ble.sendTextPayload(text, opts, (sent, total) => {
-      const pct = Math.round((sent * 100) / total);
-      el.progressTitle.textContent = `BLE 전송 중 (${sent} / ${total} B)`;
-      el.progressPct.textContent = `${pct}%`;
-      el.progressFill.style.width = `${pct}%`;
-    });
-    el.progressTitle.textContent = '기기에 영구 저장 완료 · 위 버튼으로 주입 시작';
+    await ble.sendTextPayload(
+      text,
+      {
+        ...getOptions(),
+        id: targetSlotId,
+        title: deriveTitle(text),
+      },
+      (sent, total) => {
+        const pct = Math.round((sent * 100) / total);
+        el.progressTitle.textContent = `BLE 전송 중 (${sent} / ${total} B)`;
+        el.progressPct.textContent = `${pct}%`;
+        el.progressFill.style.width = `${pct}%`;
+      },
+    );
+    el.progressTitle.textContent = '전송 완료';
     el.progressPct.textContent = '100%';
     el.progressFill.style.width = '100%';
   } catch (err) {
-    appendLog(`전송 오류: ${err.message}`, 'error');
-    el.progressTitle.textContent = `전송 실패: ${err.message}`;
+    showNotice(`전송 오류: ${err.message}`, 'error');
+    el.progressBlock.hidden = true;
   } finally {
     isBusyTransfer = false;
     syncActionStates();
@@ -581,66 +358,39 @@ el.btnConnect.addEventListener('click', async () => {
     await ble.connect();
   } catch (err) {
     if (err.name !== 'NotFoundError') {
-      appendLog(`연결 실패: ${err.message}`, 'error');
-    } else {
-      appendLog('기기 선택이 취소되었습니다.');
+      showNotice(`연결 실패: ${err.message}`, 'error');
     }
   } finally {
     el.btnConnect.disabled = false;
   }
 });
 
-el.btnDisconnect.addEventListener('click', () => {
-  ble.disconnect();
-});
+el.btnDisconnect.addEventListener('click', () => ble.disconnect());
 
 el.btnSendBle.addEventListener('click', () => uploadToDevice(0));
 el.btnOverwriteBle.addEventListener('click', () => {
-  const activeId = lastDeviceStatus.activeId || 0;
-  if (activeId > 0) uploadToDevice(activeId);
-});
-
-async function runControl(cmd, label) {
-  try {
-    await ble.sendControl(cmd);
-    appendLog(`명령 전송: ${label}`);
-  } catch (err) {
-    appendLog(`명령 실패(${label}): ${err.message}`, 'error');
-  }
-}
-
-el.btnRemoteStart.addEventListener('click', () => runControl(CTRL_START, '선택 전문 주입 시작'));
-el.hwCapTop.addEventListener('click', () => runControl(CTRL_START, '위 버튼(선택 전문 주입 시작)'));
-
-el.btnRemoteStop.addEventListener('click', () => runControl(CTRL_STOP, '주입 즉시 중지'));
-el.btnRemoteNext.addEventListener('click', () => runControl(CTRL_NEXT_PRESET, '다음 전문 선택'));
-el.hwCapBtm.addEventListener('click', () => {
-  if (lastDeviceStatus.state === 'INJECTING') {
-    runControl(CTRL_STOP, '아래 버튼(주입 즉시 중지)');
-  } else {
-    runControl(CTRL_NEXT_PRESET, '아래 버튼(다음 전문 선택)');
-  }
+  if (activePresetId > 0) uploadToDevice(activePresetId);
 });
 
 el.btnRefreshPresets.addEventListener('click', async () => {
   try {
     await ble.requestPresetList();
   } catch (err) {
-    appendLog(`목록 새로고침 실패: ${err.message}`, 'error');
+    showNotice(`목록 불러오기 실패: ${err.message}`, 'error');
   }
 });
 
-el.btnPingHid.addEventListener('click', () => runControl(CTRL_PING_CH9329, 'CH9329 상태 확인'));
-el.btnClearDevice.addEventListener('click', () => {
-  if (window.confirm('ESP32-S3에 저장된 모든 전문을 삭제할까요?')) {
-    runControl(CTRL_CLEAR, '저장된 모든 전문 삭제');
+el.btnClearDevice.addEventListener('click', async () => {
+  if (!window.confirm('ESP32-S3에 저장된 모든 전문을 삭제할까요?')) return;
+  try {
+    await ble.clearAllPresets();
+    showNotice('저장된 전문을 모두 삭제했습니다.', 'ok');
+  } catch (err) {
+    showNotice(`전체 삭제 실패: ${err.message}`, 'error');
   }
 });
-el.btnSwapBtn.addEventListener('click', () => runControl(CTRL_TOGGLE_SWAP, '위/아래 버튼 매핑 반전'));
 
-// Editor helpers
 el.payloadInput.addEventListener('input', updateStats);
-
 [el.optDelay, el.optHold, el.optIme, el.optStartKr, el.optEnterMode].forEach((input) => {
   input.addEventListener('input', () => {
     saveOptions();
@@ -654,12 +404,10 @@ el.payloadInput.addEventListener('input', updateStats);
 
 el.btnPaste.addEventListener('click', async () => {
   try {
-    const clip = await navigator.clipboard.readText();
-    el.payloadInput.value = clip;
+    el.payloadInput.value = await navigator.clipboard.readText();
     updateStats();
-    appendLog(`클립보드에서 ${clip.length}자를 불러왔습니다.`);
   } catch (err) {
-    appendLog(`클립보드 접근 실패: ${err.message}`, 'error');
+    showNotice(`클립보드 접근 실패: ${err.message}`, 'error');
   }
 });
 
@@ -670,9 +418,8 @@ el.btnSample.addEventListener('click', () => {
   el.payloadInput.value =
     '안녕하세요! Auto Keyboard Writer 테스트 전문입니다.\n' +
     'ESP32-S3-ePaper-1.54 + CH9329 USB HID 정상 동작 확인: 1234567890!@#\n' +
-    'Hello from GitHub Pages Web Bluetooth!\n';
+    'Hello from GitHub Pages!\n';
   updateStats();
-  appendLog('예시 텍스트를 입력했습니다.');
 });
 
 el.btnClearEditor.addEventListener('click', () => {
@@ -691,7 +438,6 @@ el.fileInput.addEventListener('change', async (e) => {
   el.payloadInput.value = content;
   el.fileInput.value = '';
   updateStats();
-  appendLog(`파일 로드 완료: ${file.name} (${content.length}자)`);
 });
 
 el.payloadInput.addEventListener('dragover', (e) => {
@@ -712,15 +458,10 @@ el.payloadInput.addEventListener('drop', async (e) => {
   }
   el.payloadInput.value = content;
   updateStats();
-  appendLog(`드롭 파일 로드 완료: ${file.name} (${content.length}자)`);
-});
-
-el.btnClearLog.addEventListener('click', () => {
-  el.logBox.textContent = '';
 });
 
 // =========================================================================
-// Firmware Web Installer & Direct .bin Download Controller
+// Firmware Web Installer & Direct .bin Download
 // =========================================================================
 const DEFAULT_FW_INFO = {
   ready: false,
@@ -821,7 +562,6 @@ if (!AutoKeyboardBleClient.isSupported()) {
   el.btnConnect.disabled = true;
 }
 updateStats();
-updateDeviceMirror(lastDeviceStatus);
+renderPresetList();
 renderFirmwarePanel();
 loadFirmwareBuildInfo();
-appendLog('준비 완료. [BLE 기기 연결]을 눌러 AutoKB-ePaper와 페어링하세요.');
