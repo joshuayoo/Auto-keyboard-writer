@@ -1,0 +1,146 @@
+name: Build Firmware & Deploy GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build_and_deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run C++ and JS Unit Tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/include \
+            firmware/src/ch9329.cpp firmware/src/keymap.cpp tests/test_keymap.cpp \
+            -o /tmp/test_keymap
+          /tmp/test_keymap
+          node tests/test_hangul.mjs
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build ESP32-S3 Firmware (V2 & V1)
+        working-directory: firmware
+        run: |
+          pio run -e waveshare_epaper_v2
+          pio run -e waveshare_epaper_v1
+
+      - name: Package Firmware Binaries & ESP Web Tools Manifests into docs/firmware
+        run: |
+          mkdir -p docs/firmware/v2 docs/firmware/v1
+
+          cp firmware/.pio/build/waveshare_epaper_v2/firmware-merged.bin docs/firmware/v2/AutoKB-ePaper-V2-merged.bin
+          cp firmware/.pio/build/waveshare_epaper_v2/firmware.bin        docs/firmware/v2/AutoKB-ePaper-V2-app.bin
+
+          cp firmware/.pio/build/waveshare_epaper_v1/firmware-merged.bin docs/firmware/v1/AutoKB-ePaper-V1-merged.bin
+          cp firmware/.pio/build/waveshare_epaper_v1/firmware.bin        docs/firmware/v1/AutoKB-ePaper-V1-app.bin
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          V2_MERGED_SIZE="$(stat -c%s docs/firmware/v2/AutoKB-ePaper-V2-merged.bin)"
+          V2_APP_SIZE="$(stat -c%s docs/firmware/v2/AutoKB-ePaper-V2-app.bin)"
+          V1_MERGED_SIZE="$(stat -c%s docs/firmware/v1/AutoKB-ePaper-V1-merged.bin)"
+          V1_APP_SIZE="$(stat -c%s docs/firmware/v1/AutoKB-ePaper-V1-app.bin)"
+
+          cat <<EOF > docs/firmware/v2/manifest.json
+          {
+            "name": "Auto Keyboard Writer (V2 · 8MB)",
+            "version": "${SHORT_SHA}",
+            "new_install_prompt_erase": true,
+            "new_install_improv_wait_time": 0,
+            "builds": [
+              {
+                "chipFamily": "ESP32-S3",
+                "parts": [
+                  { "path": "AutoKB-ePaper-V2-merged.bin", "offset": 0 }
+                ]
+              }
+            ]
+          }
+          EOF
+
+          cat <<EOF > docs/firmware/v1/manifest.json
+          {
+            "name": "Auto Keyboard Writer (V1 · 4MB)",
+            "version": "${SHORT_SHA}",
+            "new_install_prompt_erase": true,
+            "new_install_improv_wait_time": 0,
+            "builds": [
+              {
+                "chipFamily": "ESP32-S3",
+                "parts": [
+                  { "path": "AutoKB-ePaper-V1-merged.bin", "offset": 0 }
+                ]
+              }
+            ]
+          }
+          EOF
+
+          cat <<EOF > docs/firmware/build-info.json
+          {
+            "ready": true,
+            "version": "${SHORT_SHA}",
+            "builtAt": "${BUILD_TIME}",
+            "v2": {
+              "mergedUrl": "./firmware/v2/AutoKB-ePaper-V2-merged.bin",
+              "mergedName": "AutoKB-ePaper-V2-merged.bin",
+              "mergedBytes": ${V2_MERGED_SIZE},
+              "appUrl": "./firmware/v2/AutoKB-ePaper-V2-app.bin",
+              "appName": "AutoKB-ePaper-V2-app.bin",
+              "appBytes": ${V2_APP_SIZE},
+              "manifestUrl": "./firmware/v2/manifest.json"
+            },
+            "v1": {
+              "mergedUrl": "./firmware/v1/AutoKB-ePaper-V1-merged.bin",
+              "mergedName": "AutoKB-ePaper-V1-merged.bin",
+              "mergedBytes": ${V1_MERGED_SIZE},
+              "appUrl": "./firmware/v1/AutoKB-ePaper-V1-app.bin",
+              "appName": "AutoKB-ePaper-V1-app.bin",
+              "appBytes": ${V1_APP_SIZE},
+              "manifestUrl": "./firmware/v1/manifest.json"
+            }
+          }
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "docs"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

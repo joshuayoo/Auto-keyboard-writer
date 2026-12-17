@@ -1,0 +1,12 @@
+# PlatformIO / Build outputs
+firmware/.pio/
+.pio/
+docs/firmware/
+*.o
+*.bin
+*.elf
+
+# Editor / OS
+.DS_Store
+.vscode/
+Thumbs.db
